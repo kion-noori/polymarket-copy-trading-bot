@@ -1,5 +1,7 @@
 # Historical log review — October 22, 2026
 
+The [December 2 follow-up](TRADING_REVIEW_2026-12-02.md) extends the retained application-log scan through December and evaluates the deployed controls using confirmed fills, structured skips, current holdings and common public PnL snapshots. This document retains the earlier April–October findings and cutoff.
+
 ## Scope and interpretation
 
 Read-only review of retained VPS logs, from April 5 through October 22 Eastern time (April 5 23:16 UTC through October 23 01:39 UTC). Ten application log files, the archived `bot_week_review.log`, and the retained service journal were scanned: approximately 1.93 million lines before removing duplicate events. The service journal itself only reaches September 10; application files preserve the earlier history. Application filenames reflect process start dates, so a May filename can contain July events.

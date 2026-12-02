@@ -1,6 +1,14 @@
-# Project status — October 23, 2026
+# Project status — December 2, 2026
 
-## Current live iteration
+## Latest operational and trading review
+
+The read-only [December review](TRADING_REVIEW_2026-12-02.md) rechecked the VPS around 5:35–5:43 PM Eastern. Service source remains `2a65e3e`, active with zero recorded process restarts since October 23, fresh clean health and an active timer. The journal snapshot has 1,197 filled orders and no pending/uncertain intents. No deployment or live policy change was performed.
+
+The review scanned all ten retained application logs and current controls/order records, then compared 41 days of public account activity. It found substantial minimum-size amplification and continuing cash-related skips, BUY executions beyond the midpoint guard's apparent 8% protection, broad SELL price limits, source-to-submission delays around two minutes on median, and catch-up/SELL-guard inconsistencies. No webhook or systemd failure notification is configured. The common PnL snapshots show account economic PnL down $372.82 while target economic PnL rose $58,348.87; these are account dollar changes, not measured bot-only ROI. See the report for exact windows, counts, attribution and limitations.
+
+All 106 repository tests pass in a fresh Python 3.13 environment; three separate offline probes reproduce the code-path findings. Next work is consistent executable-price protection, fuller timing/sizing telemetry, and read-only evaluation of sizing/exits/exposure policies. Concrete new trading policies require approval before activation. Preserve manual-sale re-entry and all current live state. The sections below retain the October implementation and deployment record.
+
+## October deployed iteration
 
 The operator explicitly approved the cash/manual settings and deployment after review. Release `2a65e3e` activated October 22 at 10:38 PM Eastern: cash budgets excluding pending/unknown BUYs, expiring deferrals, optional external-sale attribution/BUY pauses, structured Combo detection/explicit skips, holdings/book review and local health reporting. Reserve is zero pending evidence for a fixed percentage. The deployed source passed all 105 local/VPS tests. See [checklist](ITERATION_CHECKLIST.md) and [control behavior](COPY_CONTROLS.md).
 

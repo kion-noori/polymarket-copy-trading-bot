@@ -1,5 +1,11 @@
 # Deployment Notes
 
+## December 2 operational inspection
+
+Read-only inspection around 5:35–5:43 PM Eastern confirmed `polymarket-bot` still uses `/root/polymarket-deploy/releases/2a65e3e/.venv/bin/python` and that release's working directory. It is active/running with zero process restarts since `2026-10-23T04:45:28Z`. Process overrides retain five-second polling, FAK, startup cleanup off, zero reserve, 300-second deferrals and automatic external-sale protection off. Health and the five-minute timer were fresh and active; there were no pending/unknown/submitting journal intents at the snapshot. Neither a webhook nor systemd `OnFailure` destination is configured.
+
+No source/configuration/state change, restart, deployment or trade was performed. Existing release environments, manifest and recovery baseline remain in place. See [the December trading review](TRADING_REVIEW_2026-12-02.md) for the new findings and proposed next work. The deployment and validation narrative below describes the October events, not an additional December deployment.
+
 ## Current live release — cash/manual-exit iteration
 
 Commit `2a65e3e5630b2807b309ff34603d9eaaf6fe62b2` runs in `/root/polymarket-deploy/releases/2a65e3e`, with a dedicated native virtual environment. All 105 tests pass locally and on the VPS; dependency consistency and authenticated read-only readiness pass. The operator explicitly approved the settings and deployment. Activation completed October 22, 2026 at 10:38:28 PM Eastern (`2026-10-23T02:38:28.596553+00:00`). Previous release `dfc8cf0` remains retained.

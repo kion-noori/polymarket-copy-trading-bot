@@ -1,6 +1,18 @@
-# Session handoff — October 23, 2026
+# Session handoff — December 2, 2026
 
 This is the starting point for a future conversation. It summarizes recorded work, rather than asserting that the server is still in the same state. Inspect Git and read current VPS status before making operational changes. Times below use America/New_York unless marked UTC.
+
+## Latest review and next decisions
+
+A read-only [history and improvement review](TRADING_REVIEW_2026-12-02.md) was completed December 2, with VPS observations around 5:35–5:43 PM Eastern. All ten retained application logs were scanned (2,451,092 unique structured events, April–December), alongside current journal/controls snapshots, service settings and a 41-day public account report. No live policy, code, service or state was changed.
+
+The service still runs `2a65e3e` from the recorded release directory, with zero process restarts since October 23. Health was fresh and clean, the timer active, and the journal contained 1,197 filled orders (567 BUYs, 630 SELLs), 24 rejected intents and no pending/unknown/submitting intents. No filled source identity was duplicated across filled intents. These are December 2 snapshots, not ongoing health guarantees.
+
+Main findings: 497 of 567 BUYs requested exactly $5; 1,875 BUY deferrals expired; 80 filled BUYs exceeded the stored reference by more than 8% because the midpoint guard does not bound the executable limit. SELLs ordinarily permit 1¢ exits. Median source-to-submission delays were about 126–131 seconds. Mixed catch-up groups discard SELLs even when holdings exist; grouped SELLs also bypass an enabled SELL guard. The current live SELL guard is disabled. Alerts have no webhook or systemd failure destination.
+
+Common October 22–December 2 public PnL snapshots show account economic PnL down $372.82 versus target up $58,348.87. These are dollar metric changes, not comparable ROI or exact bot-only attribution. The full review documents manual/legacy activity, grouped sources, fees, sizing estimates and scope limits. All 106 repository tests and dependency consistency passed in `/tmp/polymarket-audit-py313-20261202`; three offline probes confirmed the code-path findings. Private raw data/calculations remain gitignored under `logs/review_2026-12-02/`.
+
+Next: prepare consistent executable-price bounds, complete timing/sizing telemetry and grouped-SELL guard handling. Evaluate minimum-size accumulation/skip policies, copied-position exits and aggregate exposure limits in read-only replay. Obtain approval for concrete trading-policy changes before live activation. No fix deployment or policy activation is authorized by this review alone. Retain the existing manual-sale re-entry preference and recovery/state-preservation rules.
 
 ## Operator preferences and decisions
 
@@ -11,13 +23,15 @@ This is the starting point for a future conversation. It summarizes recorded wor
 - Keep no fixed cash reserve, account for pending BUY budgets, and expire cash/quote/pending/activity BUY deferrals after five minutes. Preserve existing sizing and price limits.
 - Bulk startup cleanup and live Combo execution remain disabled. Funding the account or a lower market price alone does not trigger catch-up purchases.
 
-## Completed work and last verified state
+## October implementation and deployment history
 
 API v2 migration, maker/taker coverage, SELL share sizing, quotes/ticks, FAK partials, persistent order recovery, cash controls, structured Combo skips, a holdings review and five-minute local health checks are implemented. The forensic review found actual historical insufficient BUY balance and several independent execution problems. Manual sales plausibly explain some no-share SELL skips; the evidence does not establish a precise bot-only ROI or one cause for the entire performance gap.
 
 The manual-sale policy update was saved and pushed in `05367b4` (`Allow fresh target buys after manual exits`). It changes future source defaults/examples and adds a regression. The VPS uses the existing release's supported configuration flag; its trading source was not replaced. Later documentation commits are available in `git log`.
 
-| Item | Last verified value |
+The following table records the October verification; the December snapshot above rechecked the active release and service.
+
+| Item | October verified value |
 |---|---|
 | SSH | `root@216.238.91.62`, key authentication working |
 | Bot service | `polymarket-bot`, systemd |
@@ -49,8 +63,8 @@ The earlier recovery bundle without `-no-external-pauses` would re-enable the pr
 
 1. Read `git status --short` and recent commits. Read [project status](PROJECT_STATUS.md), [deployment notes](DEPLOYMENT_NOTES.md) and [ops commands](OPS_NOTES.md) for the relevant task.
 2. For server work, inspect current service working directory/interpreter, effective nonsecret settings, recent logs, health snapshot and pending/unknown orders without restarting first. Do not treat this document's snapshots as live readings.
-3. For code changes, use a compatible local environment. The Mac's existing `.venv` has an incompatible CPU build; the last working test interpreter was `/tmp/polymarket-review-venv/bin/python`. If that temporary environment is gone, create a compatible environment from `requirements-dev.txt`.
-4. The current iteration checklist is complete. The next evaluation is to collect confirmed fills and reason-specific skips/rejections over a useful window, account for deposits/manual activity, and measure remaining copying gaps before proposing another trading change.
+3. For code changes, use a compatible local environment. The Mac's existing `.venv` has an incompatible CPU build; the December review used `/tmp/polymarket-audit-py313-20261202/bin/python` with 106 passing tests. The old `/tmp/polymarket-review-venv/bin/python` no longer had the execution SDK. If needed, create a Python 3.13 environment from `requirements-dev.txt`.
+4. The October iteration checklist is complete. The December review now supplies the confirmed-fill and reason-specific evaluation; start with its prioritized findings before proposing the next trading change.
 5. Dedicated Combo execution, target-cash-aware sizing, automatic redemption, bulk cleanup and automatic portfolio top-ups are unresolved capabilities or separate policy choices. This list does not authorize activation.
 
 The [API reference](POLYMARKET_API_REFERENCE.md) records official documentation checked October 22, including the announced October 24 Data API v1 retirement. Recheck official documentation when changing integrations. Avoid confusing historical retry counts, feed visibility or retained Combo holdings with missed-profit estimates.
@@ -64,3 +78,4 @@ The [API reference](POLYMARKET_API_REFERENCE.md) records official documentation 
 - [Deployment notes](DEPLOYMENT_NOTES.md), [ops commands](OPS_NOTES.md), [checkpoints](CHECKPOINTS.md): live operations and recovery.
 - [Design notes](DESIGN_NOTES.md), [API reference](POLYMARKET_API_REFERENCE.md): implementation and integration context.
 - [Historical review](HISTORICAL_REVIEW.md): retained log evidence and limits of causal attribution.
+- [December review](TRADING_REVIEW_2026-12-02.md): current fill/skip measurements, performance comparison and prioritized changes.
