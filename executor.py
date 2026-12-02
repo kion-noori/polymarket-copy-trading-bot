@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
 from typing import Any
 
@@ -42,6 +43,10 @@ from config import (
 logger = logging.getLogger(__name__)
 
 _client: ClobClient | None = None
+
+
+class SourceDeadlinePassed(ValueError):
+    """The source expired during signing. No exchange POST has occurred."""
 
 
 class UnsupportedMarket(ValueError):
@@ -176,15 +181,29 @@ def get_current_price(token_id: str) -> float | None:
 def get_bid_ask_prices(token_id: str) -> tuple[float | None, float | None]:
     try:
         client = get_client()
-        return (_price(client.get_price(token_id, "BUY"), "price"),
-                _price(client.get_price(token_id, "SELL"), "price"))
+        book = client.get_order_book(token_id)
+        def best(levels, select):
+            prices = []
+            for level in levels:
+                price = _price(level, "price")
+                size = float(level["size"])
+                if price is None or not math.isfinite(size) or size < 0:
+                    raise ValueError("Invalid book level")
+                if size > 0:
+                    prices.append(price)
+            return select(prices, default=None)
+        bid = best(book["bids"], max)
+        ask = best(book["asks"], min)
+        if bid is not None and ask is not None and bid > ask:
+            return None, None
+        return bid, ask
     except Exception:
         return None, None
 
 
 def place_market_order(
     token_id: str, condition_id: str, side: str, notional_usd: float,
-    worst_price: float, order_type: str = "FAK", *, shares: float | None = None,
+    worst_price: float, order_type: str = "FAK", *, shares: float | None = None, submit_before: float | None = None,
 ) -> dict[str, Any] | None:
     """One submission only. Unknown network outcomes must never be blindly retried.
 
@@ -213,15 +232,37 @@ def place_market_order(
                            user_usdc_balance=notional_usd if side == "BUY" else 0)
     client = get_client()
     # Signing failures happen before submission and are safe to retry next poll.
-    signed = client.create_market_order(args, options=options)
+    bound = Decimal(str(min(worst_price, MAX_BUY_PRICE) if side == "BUY" else worst_price))
+    for attempt in range(2):
+        signed = client.create_market_order(args, options=options)
+        maker = int(signed.makerAmount)
+        taker = int(signed.takerAmount)
+        if min(maker, taker) <= 0:
+            raise ValueError("Invalid signed order amounts")
+        cash, quantity = (maker, taker) if side == "BUY" else (taker, maker)
+        if (side == "BUY" and cash <= bound * quantity) or (side == "SELL" and cash >= bound * quantity):
+            break
+        # The SDK also rounds amounts after tick rounding. Re-sign one tick inside the bound.
+        adjusted = Decimal(str(args.price)) + (-tick if side == "BUY" else tick)
+        if attempt or not tick <= adjusted <= 1 - tick:
+            raise ValueError("Signed order cannot respect the requested price bound")
+        args.price = float(adjusted)
+    post_started_at = time.time()
+    if submit_before is not None and post_started_at >= submit_before:
+        raise SourceDeadlinePassed()
     try:
         response = client.post_order(signed, chosen)
     except Exception as exc:
         status = getattr(exc, "status_code", None)
         if status in (400, 401, 403, 404, 422, 429):
-            return {"success": False, "status": "rejected", "errorMsg": str(exc)}
-        return {"status": "unknown", "errorMsg": "Order submission outcome unknown; manual reconciliation required"}
-    return response if isinstance(response, dict) else {"status": "unknown"}
+            result = {"success": False, "status": "rejected", "errorMsg": str(exc)}
+        else:
+            result = {"status": "unknown", "errorMsg": "Order submission outcome unknown; manual reconciliation required"}
+    else:
+        result = dict(response) if isinstance(response, dict) else {"status": "unknown"}
+    result["execution_timing"] = {"post_started_at": post_started_at, "response_at": time.time(),
+                                  "tick_price": args.price, "signed_limit": cash / quantity}
+    return result
 
 
 def get_order_execution(order_id: str, response: dict) -> tuple[str, list[dict]]:

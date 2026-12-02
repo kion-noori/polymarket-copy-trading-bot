@@ -132,3 +132,13 @@ See [ops notes](docs/OPS_NOTES.md) for exact Mac/server commands and [design not
 ## Version checkpoints
 
 Committed source revisions can be archived with checksum verification using `scripts/checkpoint.py`. [Checkpoint and rollback notes](docs/CHECKPOINTS.md) describe the agent-managed deployment workflow. Rollback retains current trading state; restoring old state after live orders can cause duplicates. The old API v1 version is a historical checkpoint, not a permanent fallback after API retirement.
+
+### Proportional entry accumulation and protected exits
+
+The December execution update supports `MIN_NOTIONAL_MODE=accumulate`. Each newly observed BUY receives a proportional dollar budget on its first successful sizing. For the same asset the bot can combine these budgets up to the existing per-order caps. Once the minimum is reached it attempts a copy at the group's share-weighted reference price. Each source expires individually after `CASH_DEFERRAL_SEC` from first observation. Cash deposits cannot enlarge an already-sized contribution. The order journal continues to reserve each source before submission.
+
+An enabled price-deviation guard bounds the final executable price on its configured side, including retries. `SELL_SLIPPAGE_FRACTION` also sets a hard SELL price floor independently of the optional midpoint check. The executor verifies the signed cash/share ratio before sending the order. A limit can leave an entry or exit unfilled. Fees are separate from the price bound.
+
+With `MIXED_CATCHUP_EXITS=1`, unseen BUY and SELL shares offset one another. Only remaining net sales can execute, capped to verified holdings. With `POSITION_FRACTION_EXITS=1`, a pure SELL can sell the same fraction of the operator's holding that the target sold when the target position snapshot's last-event timestamp matches the latest source sale. Its pre-sale size is estimated as post-sale shares plus source shares sold. The per-order cap also applies. Missing or mismatched data uses ordinary proportional notional. This mode can sell from holdings acquired manually. New target BUYs still follow the configured re-entry policy.
+
+`scripts/control_bot.py status` includes source timing, signed limits, confirmation timing and webhook configuration. The health timer can send issue and recovery transitions through the existing private `ALERT_WEBHOOK_URL`. Delivery requires a configured destination and a functioning VPS. Use `scripts/replay_copy_sizing.py DIRECTORY` with the December private audit snapshots to reproduce the sizing comparison.

@@ -7,6 +7,8 @@ import sys
 import time
 
 from control_bot import health_report
+from notifier import send_alert
+import copy_controls as controls
 
 
 def assess_health(snapshot, now=None):
@@ -17,6 +19,9 @@ def assess_health(snapshot, now=None):
         issues.append('poll_heartbeat_stale')
     elif not cycle['ok']:
         issues.append('last_poll_failed')
+    cash = snapshot['controls'].get('cash')
+    if cash and 'cash' in cash and cash['cash'] is None:
+        issues.append('cash_read_unavailable')
     for order in snapshot['active_orders']:
         if order['status'] in ('unknown', 'submitting') or order['age_seconds'] > 300:
             issues.append('order_requires_review')
@@ -39,6 +44,13 @@ def main():
     snapshot['service'] = service.stdout.strip()
     if service.returncode:
         snapshot['issues'].append('service_inactive')
+    if snapshot['settings']['webhook_configured']:
+        issues = sorted(snapshot['issues'])
+        previous = controls.get_meta('health_alert_issues', [])
+        if issues != previous:
+            message = 'Bot health: ' + (', '.join(issues) if issues else 'recovered')
+            if send_alert('bot_health', message):
+                controls.set_meta('health_alert_issues', issues)
     data = json.dumps(snapshot, indent=2)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

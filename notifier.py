@@ -41,5 +41,5 @@ def send_alert(kind: str, message: str) -> bool:
         _last_alert_sent_at[kind] = now
         return True
     except requests.RequestException as e:
-        logger.warning("Alert send failed (%s): %s", kind, e)
+        logger.warning("Alert send failed (%s): %s", kind, type(e).__name__)
         return False

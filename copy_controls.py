@@ -28,6 +28,9 @@ def connect():
     db.row_factory = sqlite3.Row
     db.execute('PRAGMA synchronous=FULL')
     db.executescript('''
+        CREATE TABLE IF NOT EXISTS source_observations (
+          account TEXT, target TEXT, source TEXT, observed_at REAL, source_at REAL,
+          initial_budget REAL, remaining_sell REAL, retired_buy INTEGER DEFAULT 0, PRIMARY KEY(account,target,source));
         CREATE TABLE IF NOT EXISTS decisions (
           account TEXT, target TEXT, source TEXT, asset TEXT, side TEXT,
           action TEXT, reason TEXT, first_at REAL, last_at REAL, observations INTEGER,
@@ -55,6 +58,61 @@ def connect():
 
 def scope():
     return config.FUNDER_ADDRESS.lower(), config.TARGET_WALLET.lower()
+
+
+def observe_sources(rows, observed_at):
+    """Persist first feed receipt, even when later valuation or quote reads fail."""
+    if not rows:
+        return set()
+    with connect() as db:
+        db.executemany('INSERT OR IGNORE INTO source_observations (account,target,source,observed_at,source_at) VALUES (?,?,?,?,?)',
+                       [(*scope(), key, observed_at, source_at) for key, source_at in rows])
+
+        # Bound lookup work to this poll, including feeds configured above SQLite's variable limit.
+        retired = set()
+        for start in range(0, len(rows), 400):
+            keys = [key for key, _ in rows[start:start + 400]]
+            placeholders = ','.join('?' for _ in keys)
+            retired.update(row[0] for row in db.execute(
+                f"""SELECT source FROM source_observations WHERE account=? AND target=?
+                    AND source IN ({placeholders}) AND retired_buy=1""", (*scope(), *keys)))
+        return retired
+
+
+def offset_mixed_buys(buys, sells):
+    """Cancel overlapping unseen shares atomically before consuming the BUY sources."""
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        offset = 0.0
+        for key, size in buys:
+            changed = db.execute("""UPDATE source_observations SET retired_buy=1
+                WHERE account=? AND target=? AND source=? AND retired_buy=0""", (*scope(), key))
+            offset += changed.rowcount * size
+        for key, size in sells:
+            row = db.execute("""SELECT remaining_sell FROM source_observations
+                WHERE account=? AND target=? AND source=?""", (*scope(), key)).fetchone()
+            remaining = size if row['remaining_sell'] is None else row['remaining_sell']
+            cancel = min(offset, remaining)
+            db.execute("""UPDATE source_observations SET remaining_sell=?
+                WHERE account=? AND target=? AND source=?""", (remaining - cancel, *scope(), key))
+            offset -= cancel
+
+
+def source_context(source_ids, budgets):
+    """Freeze each source's proportional budget on first sizing, across restarts."""
+    with connect() as db:
+        db.executemany("""UPDATE source_observations SET initial_budget=?
+            WHERE account=? AND target=? AND source=? AND initial_budget IS NULL""",
+                       [(amount, *scope(), source) for source, amount in budgets.items()])
+        rows = []
+        for source in source_ids:
+            row = db.execute("""SELECT source, observed_at, source_at, initial_budget, remaining_sell
+                FROM source_observations WHERE account=? AND target=? AND source=?""",
+                             (*scope(), source)).fetchone()
+            if row is None:
+                raise ValueError('Missing source observation')
+            rows.append(dict(row))
+    return rows
 
 
 def record(source_ids, asset, side, action, reason, **details):

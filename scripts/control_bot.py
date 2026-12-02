@@ -26,7 +26,16 @@ def health_report(hours=24):
         notional = sum(fill['notional_usd'] for fill in fills)
         average = notional / shares if shares else None
         reference = request['reference_price']
+        timing = json.loads(row['response']).get('execution_timing') or {}
+        sources = (request.get('copy_context') or {}).get('sources', [])
+        delays = [r['observed_at'] - r['source_at'] for r in sources if r.get('source_at')]
+        first_seen = min((r['observed_at'] for r in sources), default=None)
+        post_at = timing.get('post_started_at')
         executions.append({'order_id': row['order_id'], 'side': request['side'],
+                           'oldest_feed_delay_sec': max(delays, default=None),
+                           'first_seen_to_post_sec': post_at - first_seen if post_at and first_seen else None,
+                           'post_to_confirmation_sec': row['updated_at'] - post_at if post_at else None,
+                           'signed_limit': timing.get('signed_limit'),
                            'asset': row['asset'], 'shares': shares, 'notional_usd': notional,
                            'average_price': average, 'reference_price': reference,
                            'adverse_price_points': None if average is None else (
@@ -41,7 +50,13 @@ def health_report(hours=24):
                               'age_seconds': time.time()-row['submitted_at']} for row in orders if row['status'] in journal.ACTIVE],
             'combo_coverage': controls.get_meta('combo_registry'),
             'last_cycle': controls.get_meta('last_cycle'),
-            'settings': {'cash_reserve_fraction': config.CASH_RESERVE_FRACTION,
+            'feed_timing': controls.get_meta('feed_timing'),
+            'settings': {'min_notional_mode': config.MIN_NOTIONAL_MODE,
+                         'sell_slippage_fraction': config.SELL_SLIPPAGE_FRACTION,
+                         'mixed_catchup_exits': config.MIXED_CATCHUP_EXITS,
+                         'position_fraction_exits': config.POSITION_FRACTION_EXITS,
+                         'webhook_configured': bool(config.ALERT_WEBHOOK_URL),
+                         'cash_reserve_fraction': config.CASH_RESERVE_FRACTION,
                          'cash_reserve_usd': config.CASH_RESERVE_USD,
                          'cash_deferral_sec': config.CASH_DEFERRAL_SEC,
                          'manual_exit_protection': config.MANUAL_EXIT_PROTECTION},

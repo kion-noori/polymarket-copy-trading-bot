@@ -87,7 +87,7 @@ except (TypeError, ValueError):
 # Min notional: "floor" = bump tiny sizes up to MIN_NOTIONAL (legacy). "skip" = skip trade if below floor.
 _MIN_NOTIONAL_MODE_RAW = os.getenv("MIN_NOTIONAL_MODE", "floor").strip().lower()
 MIN_NOTIONAL_MODE = (
-    _MIN_NOTIONAL_MODE_RAW if _MIN_NOTIONAL_MODE_RAW in ("floor", "skip") else "floor"
+    _MIN_NOTIONAL_MODE_RAW if _MIN_NOTIONAL_MODE_RAW in ("floor", "skip", "accumulate") else "floor"
 )
 
 # If True (default), do not mirror when target portfolio value is 0/unknown — avoids blind MIN_NOTIONAL sizing.
@@ -111,6 +111,8 @@ SKIP_COPY_WHEN_TARGET_VALUE_UNKNOWN = _bool_env("SKIP_COPY_WHEN_TARGET_VALUE_UNK
 # Price guard: extra CLOB midpoint vs target's fill; skip if market moved too much against you.
 PRICE_GUARD_ENABLED = _bool_env("PRICE_GUARD_ENABLED", True)
 # If False (default): do not skip SELLs on price guard — prioritize exiting when target exits.
+POSITION_FRACTION_EXITS = _bool_env('POSITION_FRACTION_EXITS', False)
+MIXED_CATCHUP_EXITS = _bool_env('MIXED_CATCHUP_EXITS', False)
 PRICE_GUARD_APPLY_TO_SELL = _bool_env("PRICE_GUARD_APPLY_TO_SELL", False)
 
 # Before mirroring a SELL, check CLOB conditional token balance; skip + mark seen if we can't cover size.
@@ -200,8 +202,8 @@ def validate_config() -> list[str]:
         errors.append("PARTIAL_FALLBACK_MIN_NOTIONAL must be >= 0")
     if RECONCILE_MIN_NOTIONAL < 0:
         errors.append("RECONCILE_MIN_NOTIONAL must be >= 0")
-    if _MIN_NOTIONAL_MODE_RAW not in ("", "floor", "skip"):
-        errors.append("MIN_NOTIONAL_MODE must be 'floor' or 'skip'")
+    if _MIN_NOTIONAL_MODE_RAW not in ("", "floor", "skip", "accumulate"):
+        errors.append("MIN_NOTIONAL_MODE must be floor, skip, or accumulate")
     if STARTUP_MODE not in ("resume", "live_safe"):
         errors.append("STARTUP_MODE must be 'resume' or 'live_safe'")
     return errors

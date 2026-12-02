@@ -29,7 +29,7 @@ def compute_my_notional(
     capped = min(raw, my_portfolio_value * params.max_pct_per_trade)
     if params.max_trade_usd > 0:
         capped = min(capped, params.max_trade_usd)
-    if MIN_NOTIONAL_MODE == "skip":
+    if MIN_NOTIONAL_MODE in ("skip", "accumulate"):
         if capped < params.min_notional:
             return 0.0
         return capped

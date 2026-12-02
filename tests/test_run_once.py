@@ -307,6 +307,7 @@ def test_run_once_skips_buy_above_max_buy_price(main_mod, monkeypatch):
     )
     monkeypatch.setattr(main, "get_collateral_balance_usdc", lambda: 0.0)
     monkeypatch.setattr(main, "get_current_price", lambda asset: 0.97)
+    monkeypatch.setattr(main, "get_bid_ask_prices", lambda asset: (.97,.98))
     monkeypatch.setattr(main, "place_market_order", lambda **kwargs: placed.__setitem__("called", True))
 
     main.run_once()
@@ -438,6 +439,7 @@ def test_quote_outage_defers_without_consuming_trade(main_mod, monkeypatch):
     monkeypatch.setattr(main, "get_portfolio_value", lambda user: 100)
     monkeypatch.setattr(main, "get_collateral_balance_usdc", lambda: 10)
     monkeypatch.setattr(main, "get_current_price", lambda asset: None)
+    monkeypatch.setattr(main, "get_bid_ask_prices", lambda asset: (None,None))
     main.run_once()
     assert not st.is_already_seen(main.trade_key(trade))
 
@@ -586,3 +588,110 @@ def test_external_sale_monitoring_disabled_allows_fresh_target_buy(main_mod, mon
     assert len(calls) == 1
     assert st.is_already_seen(main.trade_key(trade))
     assert not main.controls.paused(trade['asset'])
+
+
+def test_accumulation_freezes_budgets_and_spends_once_across_restart(main_mod, monkeypatch):
+    main, state, first, calls = setup_cash_trade(main_mod, monkeypatch, cash=20)
+    monkeypatch.setattr(main.config, 'MIN_NOTIONAL_MODE', 'accumulate')
+    first.update(price=.5, size=4)
+    trades = [first]
+    monkeypatch.setattr(main, 'get_trades', lambda **kw: list(trades))
+    main.run_once()  # $2.40 budget at NAV 120
+    state.clear_seen_memory_cache()
+    monkeypatch.setattr(main, 'get_collateral_balance_usdc', lambda: 200)
+    main.run_once()
+    assert not calls
+    trades.append({**first, 'size': 2, 'transactionHash': 'second'})
+    main.run_once()
+    main.run_once()
+    assert len(calls) == 1
+    assert calls[0]['notional_usd'] == pytest.approx(5.40)
+    req = json.loads(main.journal.all_orders()[0]['request'])
+    assert len(req['copy_context']['sources']) == 2
+    assert all(state.is_already_seen(main.trade_key(t)) for t in trades)
+
+
+def test_expired_accumulator_never_joins_fresh_entry(main_mod, monkeypatch):
+    main, state, first, calls = setup_cash_trade(main_mod, monkeypatch, cash=20)
+    monkeypatch.setattr(main.config, 'MIN_NOTIONAL_MODE', 'accumulate')
+    first.update(price=.5, size=6)
+    main.run_once()
+    with main.controls.connect() as db:
+        db.execute('UPDATE source_observations SET observed_at=1')
+    trades = [first, {**first, 'transactionHash':'fresh'}]
+    monkeypatch.setattr(main, 'get_trades', lambda **kw: trades)
+    main.run_once()
+    main.run_once()
+    assert not calls
+    assert state.is_already_seen(main.trade_key(first))
+    assert not state.is_already_seen(main.trade_key(trades[1]))
+
+
+def test_buy_limit_bounds_retries_and_group_reference(main_mod, monkeypatch):
+    main, state, first, calls = setup_cash_trade(main_mod, monkeypatch, cash=50)
+    monkeypatch.setattr(main, 'PRICE_GUARD_ENABLED', True)
+    monkeypatch.setattr(main, 'get_failure_count', lambda key: 5)
+    monkeypatch.setattr(main, 'get_bid_ask_prices', lambda asset: (.0199,.0201))
+    first.update(price=.02, size=100)
+    monkeypatch.setattr(main, 'get_trades', lambda **kw: [first, {**first,'transactionHash':'second'}])
+    main.run_once()
+    assert calls[0]['worst_price'] == pytest.approx(.0216)
+
+
+def test_mixed_retry_only_sells_net_shares_after_restart(main_mod, monkeypatch):
+    main, state, buy, _ = setup_cash_trade(main_mod, monkeypatch, cash=0)
+    buy.update(size=4, price=.5)
+    sell = {**buy, 'transactionHash':'sale', 'side':'SELL', 'size':10}
+    monkeypatch.setattr(main.config, 'MIXED_CATCHUP_EXITS', True)
+    monkeypatch.setattr(main, 'get_trades', lambda **kw: [buy,sell])
+    monkeypatch.setattr(main, 'get_conditional_token_balance_shares', lambda _:None)
+    main.run_once()
+    assert state.is_already_seen(main.trade_key(buy))
+    assert not state.is_already_seen(main.trade_key(sell))
+    state.clear_seen_memory_cache()
+    calls = []
+    monkeypatch.setattr(main, 'get_conditional_token_balance_shares', lambda _:20)
+    monkeypatch.setattr(main, 'place_market_order', lambda **kw: calls.append(kw) or {'orderID':'ok'})
+    main.run_once()
+    main.run_once()
+    assert len(calls) == 1
+    assert calls[0]['shares'] == pytest.approx(6)
+
+
+@pytest.mark.parametrize('last_event,expected', [(100, 5), (101, 10), (99, 10)])
+def test_target_position_exit_requires_matching_snapshot(main_mod, monkeypatch, last_event, expected):
+    main, state, sell, calls = setup_cash_trade(main_mod, monkeypatch, cash=0)
+    sell.update(side='SELL', size=10, price=.5)
+    monkeypatch.setattr(main.config, 'POSITION_FRACTION_EXITS', True)
+    monkeypatch.setattr(main, 'get_conditional_token_balance_shares', lambda _:20)
+    monkeypatch.setattr(main, 'get_positions', lambda _: [
+        {'asset':sell['asset'], 'size':30, 'last_event_at':last_event}])
+    main.run_once()
+    assert calls[0]['shares'] == pytest.approx(expected)
+
+
+def test_grouped_sell_honors_enabled_guard(main_mod, monkeypatch):
+    main, state, first, calls = setup_cash_trade(main_mod, monkeypatch)
+    first.update(side='SELL')
+    monkeypatch.setattr(main, 'get_trades', lambda **kw: [first,{**first,'transactionHash':'second'}])
+    monkeypatch.setattr(main, 'PRICE_GUARD_ENABLED', True)
+    monkeypatch.setattr(main, 'PRICE_GUARD_APPLY_TO_SELL', True)
+    monkeypatch.setattr(main, 'get_current_price', lambda _: .3)
+    main.run_once()
+    assert not calls
+    assert state.is_already_seen(main.trade_key(first))
+
+
+def test_unavailable_cash_defers_buys_and_preserves_held_exit(main_mod, monkeypatch):
+    main, state, buy, calls = setup_cash_trade(main_mod, monkeypatch)
+    sell = {**buy, 'transactionHash':'sell', 'side':'SELL', 'asset':'held', 'size':5}
+    monkeypatch.setattr(main, 'get_trades', lambda **kw: [buy,sell])
+    def cash_outage():
+        raise RuntimeError('Collateral balance unavailable')
+    monkeypatch.setattr(main, 'get_collateral_balance_usdc', cash_outage)
+    monkeypatch.setattr(main, 'get_conditional_token_balance_shares', lambda _:2)
+    main.run_once()
+    assert len(calls) == 1 and calls[0]['shares'] == 2
+    assert not state.is_already_seen(main.trade_key(buy))
+    assert state.is_already_seen(main.trade_key(sell))
+    assert main.controls.get_meta('cash_snapshot')['cash'] is None

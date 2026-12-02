@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import fcntl
+import math
 import logging
 import os
 import time
@@ -44,7 +45,7 @@ import config
 import copy_controls as controls
 import manual_guard
 import market_support
-from data_api import get_positions, get_portfolio_value, get_trades, trade_key
+from data_api import DataAPIError, get_positions, get_portfolio_value, get_trades, trade_key
 from executor import (
     get_bid_ask_prices,
     get_collateral_balance_usdc,
@@ -52,11 +53,11 @@ from executor import (
     get_current_price,
     get_order_execution,
     place_market_order,
-    UnsupportedMarket,
+    UnsupportedMarket, SourceDeadlinePassed,
 )
 from notifier import send_alert
 import order_journal as journal
-from risk_guards import is_group_too_old, is_trade_too_old, price_guard_allows, vwap_price_buy_group
+from risk_guards import is_group_too_old, is_trade_too_old, price_guard_allows, _parse_trade_timestamp_unix
 from sizing import compute_my_notional, compute_my_sell_notional
 from state import get_failure_count, is_already_seen, mark_seen, mark_seen_batch, note_live_order_failure as _note_failure
 
@@ -305,7 +306,7 @@ def _refresh_pending_orders() -> None:
 def _place_one(
     asset: str, condition_id: str, side: str, my_notional: float, worst_price: float,
     title: str, outcome: str = "?", order_type: str | None = None, *,
-    reference_price: float | None = None, source_ids: list[str] | None = None,
+    reference_price: float | None = None, source_ids: list[str] | None = None, context: dict | None = None,
 ) -> bool:
     """Reserve a durable intent before posting; acceptance is not a confirmed fill.
 
@@ -316,6 +317,11 @@ def _place_one(
     global _last_order_deferred, _cycle_buy_remaining, _manual_observer_ok
     _last_order_deferred = False
     reference_price = reference_price or worst_price
+    if PRICE_GUARD_ENABLED and MAX_PRICE_DEVIATION_VS_TARGET > 0:
+        if side == 'BUY':
+            worst_price = min(worst_price, reference_price * (1 + MAX_PRICE_DEVIATION_VS_TARGET))
+        elif PRICE_GUARD_APPLY_TO_SELL:
+            worst_price = max(worst_price, reference_price * (1 - MAX_PRICE_DEVIATION_VS_TARGET))
     shares = my_notional / reference_price
     logger.info("Trade: %s %s | %s | requested $%.2f, ~%.6f shares, price limit %.4f",
                 side, outcome, title or "Unknown market", my_notional, shares, worst_price)
@@ -349,14 +355,20 @@ def _place_one(
                "notional_usd": my_notional, "shares": shares if side == "SELL" else None,
                "limit_price": worst_price, "reference_price": reference_price,
                "source_ids": source_ids, "title": title, "outcome": outcome,
-               "order_type": order_type or COPY_ORDER_TYPE}
+               "order_type": order_type or COPY_ORDER_TYPE, "copy_context": context or {}}
     key, previous = journal.reserve(request)
     if previous:
         return previous["intent_id"] == key
     try:
         response = place_market_order(token_id=asset, condition_id=condition_id, side=side,
                                       notional_usd=my_notional, worst_price=worst_price,
-                                      order_type=request["order_type"], shares=request["shares"])
+                                      order_type=request["order_type"], shares=request["shares"],
+                                      submit_before=(context or {}).get('submit_before'))
+    except SourceDeadlinePassed:
+        journal.update(key, 'rejected', response={'errorMsg': 'Source deadline passed before POST'})
+        controls.record(source_ids, asset, side, 'deferred', 'deadline_before_post')
+        _last_order_deferred = True
+        return False
     except UnsupportedMarket as exc:
         journal.update(key, 'rejected', response={'errorMsg': str(exc)})
         controls.record(source_ids, asset, side, 'skipped', 'unsupported_market', title=title)
@@ -367,7 +379,7 @@ def _place_one(
         logger.warning("Order preparation failed: %s", exc)
         controls.record(source_ids, asset, side, 'rejected', 'preparation_error', error=str(exc)[:250])
         return False
-    if response and response.get("orderID"):
+    if response and response.get("success") is not False and response.get("status") != "rejected" and response.get("orderID"):
         journal.update(key, "pending", response=response)
         logger.info("Order submitted: orderID=%s status=%s; awaiting confirmed fills",
                     response["orderID"], response.get("status"))
@@ -410,9 +422,11 @@ def _try_partial_fallback_buy(
     outcome: str,
     context_label: str,
     source_ids: list[str] | None = None,
-    reference_price: float | None = None,
+    reference_price: float | None = None, context: dict | None = None,
 ) -> bool:
     rescue_notional = _fallback_partial_notional(my_notional)
+    if config.MIN_NOTIONAL_MODE == "accumulate" and rescue_notional < config.MIN_NOTIONAL:
+        return False
     if rescue_notional <= 0:
         return False
     logger.warning(
@@ -432,7 +446,7 @@ def _try_partial_fallback_buy(
         title,
         outcome=outcome,
         source_ids=source_ids,
-        reference_price=reference_price,
+        reference_price=reference_price, context=context,
     )
 
 
@@ -458,29 +472,20 @@ def _pre_trade_allows(
         and MAX_PRICE_DEVIATION_VS_TARGET > 0
         and (side.upper() != "SELL" or PRICE_GUARD_APPLY_TO_SELL)
     )
-    if need_current_price:
+    if side.upper() == "BUY" and MAX_SPREAD_FRACTION > 0:
+        bid, ask = get_bid_ask_prices(asset)
+        if bid is None or ask is None or bid > ask:
+            return False, "defer: spread quote unavailable"
+        current = (bid + ask) / 2
+        spread = (ask - bid) / current
+        if spread > MAX_SPREAD_FRACTION:
+            return False, f"spread {spread:.1%} > MAX_SPREAD_FRACTION ({MAX_SPREAD_FRACTION:.1%})"
+    elif need_current_price:
         current = get_current_price(asset)
     if need_current_price and current is None:
         return False, "defer: live price unavailable"
-    if side.upper() == "BUY":
-        effective_price = current if current is not None else reference_price
-        if effective_price >= MAX_BUY_PRICE:
-            return False, f"buy price {effective_price:.4f} >= MAX_BUY_PRICE ({MAX_BUY_PRICE:.4f})"
-        if MAX_SPREAD_FRACTION > 0:
-            best_bid, best_ask = get_bid_ask_prices(asset)
-            if best_bid is None or best_ask is None:
-                return False, "defer: spread quote unavailable"
-            if (
-                best_bid is not None
-                and best_ask is not None
-                and best_bid > 0
-                and best_ask >= best_bid
-            ):
-                mid = (best_bid + best_ask) / 2.0
-                if mid > 0:
-                    spread_frac = (best_ask - best_bid) / mid
-                    if spread_frac > MAX_SPREAD_FRACTION:
-                        return False, f"spread {spread_frac:.1%} > MAX_SPREAD_FRACTION ({MAX_SPREAD_FRACTION:.1%})"
+    if side.upper() == "BUY" and current >= MAX_BUY_PRICE:
+        return False, f"buy price {current:.4f} >= MAX_BUY_PRICE ({MAX_BUY_PRICE:.4f})"
     if (
         PRICE_GUARD_ENABLED
         and MAX_PRICE_DEVIATION_VS_TARGET > 0
@@ -499,11 +504,14 @@ def _log_portfolio_line(
     target_value: float,
     raw_bankroll: float,
     position_value: float,
-    cash_usdc: float,
+    cash_usdc: float | None,
     idle_suffix: str = "",
 ) -> None:
     """Log portfolio; when we have real bankroll data, show positions + CLOB cash breakdown."""
     tail = idle_suffix
+    if cash_usdc is None:
+        logger.warning("Cash read unavailable. Held positions valued at $%.2f. BUYs deferred.", position_value)
+        return
     if raw_bankroll > 0:
         logger.info(
             "Portfolio: me=$%.2f (positions $%.2f + CLOB cash $%.2f)%s | target=$%.2f",
@@ -655,20 +663,32 @@ def run_once() -> None:
     _poll_count += 1
 
     _refresh_pending_orders()
+    feed_started_at = time.time()
+    trades = _get_recent_trades()
+    received_at = time.time()
+    unseen = [t for t in trades if trade_key(t) and not is_already_seen(trade_key(t))]
+    retired_buys = controls.observe_sources([(trade_key(t), _parse_trade_timestamp_unix(t)) for t in unseen], received_at)
+    if unseen or _poll_count % IDLE_LOG_EVERY_N_POLLS == 1:
+        controls.set_meta('feed_timing', {'received_at': received_at,
+                          'request_seconds': max(0, received_at - feed_started_at), 'unseen': len(unseen)})
     _manual_observer_ok = manual_guard.refresh()
     market_support.refresh_registry()
-    trades = _get_recent_trades()
+    if not unseen and _startup_reconcile_done and _poll_count % IDLE_LOG_EVERY_N_POLLS != 1:
+        return
 
     # Data API /value = mark-to-market of open positions only (0 if no positions).
     # CLOB collateral = USDC cash available for trading — both matter for bankroll sizing.
     position_value = get_portfolio_value(FUNDER_ADDRESS)
-    cash_usdc = get_collateral_balance_usdc()
-    raw_bankroll = position_value + cash_usdc
+    try:
+        cash_usdc = get_collateral_balance_usdc()
+    except RuntimeError:
+        cash_usdc = None
+    raw_bankroll = position_value + (cash_usdc or 0.0)
     my_value = raw_bankroll
     _cycle_nav = raw_bankroll
     pending_budget = _pending_buy_budget() if not TEST_MODE else 0
-    _cycle_buy_remaining, reserve = controls.cash_budget(cash_usdc, raw_bankroll, pending_budget)
-    controls.set_meta('cash_snapshot', {'at': time.time(), 'cash': cash_usdc, 'nav': raw_bankroll,
+    _cycle_buy_remaining, reserve = controls.cash_budget(cash_usdc or 0.0, raw_bankroll, pending_budget)
+    controls.set_meta('cash_snapshot', {'at': time.time(), 'cash': cash_usdc, 'nav': raw_bankroll if cash_usdc is not None else None,
                                        'reserve': reserve, 'pending_buy_budget': pending_budget,
                                        'available_for_buy': _cycle_buy_remaining})
     target_value = get_portfolio_value(TARGET_WALLET)
@@ -677,11 +697,12 @@ def run_once() -> None:
         if _poll_count == 1:
             logger.info("Test mode: using placeholder portfolio value $500 (actual value 0 or unknown)")
 
-    if my_value <= 0 and not TEST_MODE:
+    if my_value <= 0 and not TEST_MODE and cash_usdc is not None:
         logger.warning("My portfolio value is 0 or unknown; skipping execution")
         return
 
-    _maybe_reconcile_positions_on_start(my_value, target_value)
+    if cash_usdc is not None:
+        _maybe_reconcile_positions_on_start(my_value, target_value)
     if target_value <= 0:
         logger.warning("Target position value is zero; deferring copies without consuming source trades")
         return
@@ -696,9 +717,12 @@ def run_once() -> None:
 
     # Collect unseen trades and group by asset (same market/token)
     unseen_by_asset: dict[str, list[dict]] = {}
-    for trade in trades:
+    for trade in unseen:
         tx_hash = trade_key(trade)
         if not tx_hash or is_already_seen(tx_hash):
+            continue
+        if tx_hash in retired_buys:
+            mark_seen(tx_hash)
             continue
         if not TEST_MODE and journal.source_handled(tx_hash):
             # Recover a submission committed before the JSON seen-state update.
@@ -765,326 +789,171 @@ def run_once() -> None:
         # All trades already seen; nothing to mirror this poll
         return
 
-    for asset, group in unseen_by_asset.items():
-        if not TEST_MODE and journal.asset_pending(asset):
-            _decision(group, 'deferred', 'pending_asset_order')
-            logger.info("Defer asset %s: prior order awaiting reconciliation", asset[:16])
-            continue
-        if len(group) == 1:
-            # Single trade: mirror as-is
-            trade = group[0]
-            tx_hash = trade_key(trade)
-            side = (trade.get("side") or "").upper()
-            size = float(trade.get("size", 0))
-            price = float(trade.get("price", 0))
-            condition_id = trade.get("conditionId") or trade.get("condition_id")
-            target_notional = size * price
-            if side == "SELL":
-                my_notional = compute_my_sell_notional(target_notional, my_value, target_value)
-            else:
-                my_notional = compute_my_notional(target_notional, my_value, target_value)
-            if my_notional <= 0:
-                _decision(trade, 'skipped', 'size_zero')
-                logger.info(
-                    "Skip mirror (size=0): asset=%s... | target_value=$%.2f | "
-                    "set SKIP_COPY_WHEN_TARGET_VALUE_UNKNOWN=0 or MIN_NOTIONAL_MODE=floor if unintended",
-                    asset[:16],
-                    target_value,
-                )
-                mark_seen(tx_hash)
-                continue
-            if side == "BUY":
-                worst_price = min(MAX_BUY_PRICE, price * (1 + SLIPPAGE_FRACTION) + min(0.05, 0.02 * get_failure_count(tx_hash)))
-            else:
-                worst_price = max(0.01, price * (1 - SELL_SLIPPAGE_FRACTION))
-            ok, reason = _pre_trade_allows(asset, side, price, trade)
-            if not ok:
-                _decision(trade, 'deferred' if reason.startswith('defer:') else 'skipped',
-                          'quote_unavailable' if reason.startswith('defer:') else 'price_or_age_guard', detail=reason)
-                logger.info(
-                    "Skip mirror (%s): %s | %s",
-                    reason,
-                    side,
-                    ((trade.get("title") or "").strip() or "Unknown")[:50],
-                )
-                if not reason.startswith("defer:"):
-                    mark_seen(tx_hash)
-                continue
-            if (
-                side == "SELL"
-                and not TEST_MODE
-                and REQUIRE_CLOB_BALANCE_FOR_SELL
-            ):
-                skip_sell, have_shares, need_shares, sell_notional = _skip_sell_insufficient_shares(
-                    asset, my_notional, price
-                )
-                if skip_sell:
-                    _decision(trade, 'skipped', 'sell_no_shares')
-                    logger.info(
-                        "Skip SELL mirror (no CLOB position): have %.6f shares, need ~%.6f | %s | tx %s...",
-                        have_shares if have_shares is not None else 0.0,
-                        need_shares,
-                        ((trade.get("title") or "").strip() or "Unknown")[:50],
-                        (tx_hash or "")[:14],
-                    )
-                    mark_seen(tx_hash)
-                    continue
-                if (
-                    have_shares is not None
-                    and sell_notional + (SELL_SHARES_EPSILON * price) < my_notional
-                ):
-                    logger.info(
-                        "Cap SELL mirror to held shares: have %.6f, need ~%.6f -> selling %.6f shares | %s | tx %s...",
-                        have_shares,
-                        need_shares,
-                        sell_notional / price if price > 0 else 0.0,
-                        ((trade.get("title") or "").strip() or "Unknown")[:50],
-                        (tx_hash or "")[:14],
-                    )
-                    my_notional = sell_notional
-                if have_shares is None:
-                    logger.warning(
-                        "Could not read CLOB balance for SELL; attempting order anyway | token=%s...",
-                        asset[:16],
-                    )
-                sell_shares = my_notional / price if price > 0 else 0.0
-                if _is_dust_sell(my_notional, price):
-                    _decision(trade, 'skipped', 'sell_dust')
-                    logger.info(
-                        "Skip SELL mirror (dust remainder): $%.4f / %.6f shares | %s | tx %s...",
-                        my_notional,
-                        sell_shares,
-                        ((trade.get("title") or "").strip() or "Unknown")[:50],
-                        (tx_hash or "")[:14],
-                    )
-                    mark_seen(tx_hash)
-                    continue
-            if _place_one(
-                asset,
-                condition_id,
-                side,
-                my_notional,
-                worst_price,
-                trade.get("title", ""),
-                outcome=_normalize_outcome(trade),
-                reference_price=price,
-                source_ids=[tx_hash],
-            ):
-                mark_seen(tx_hash)
-            elif MAX_LIVE_ORDER_ATTEMPTS > 0 and note_live_order_failure(
-                [tx_hash], MAX_LIVE_ORDER_ATTEMPTS
-            ):
-                if side == "BUY" and _try_partial_fallback_buy(
-                    asset,
-                    condition_id,
-                    my_notional,
-                    worst_price,
-                    trade.get("title", ""),
-                    _normalize_outcome(trade),
-                    "Single-trade",
-                    source_ids=[tx_hash],
-                    reference_price=price,
-                ):
-                    mark_seen(tx_hash)
-                elif _last_order_deferred:
-                    continue
-                else:
-                    logger.warning(
-                        "Giving up after %s failed live orders for tx %s...; marking seen (copy manually if needed)",
-                        MAX_LIVE_ORDER_ATTEMPTS,
-                        (tx_hash or "")[:18],
-                    )
-                    send_alert(
-                        "live_order_give_up",
-                        f"Giving up after {MAX_LIVE_ORDER_ATTEMPTS} failed live orders for tx {(tx_hash or '')[:18]}...",
-                    )
-                    mark_seen(tx_hash)
-            continue
+    target_positions = {}
+    for group in unseen_by_asset.values():
+        _copy_group(group, my_value, target_value, target_positions, cash_usdc is not None)
 
-        # Multiple trades for same asset (catching up)
-        has_buy = any((t.get("side") or "").upper() == "BUY" for t in group)
-        has_sell = any((t.get("side") or "").upper() == "SELL" for t in group)
-        group_hashes = [
-            h
-            for h in (
-                trade_key(t) for t in group
-            )
-            if h
-        ]
 
-        # If target both entered and exited (full or partial), skip: we'd be getting in at bad odds (late).
-        if has_buy and has_sell:
+def _notional_cap(my_value):
+    cap = my_value * config.MAX_PCT_PER_TRADE
+    return min(cap, config.MAX_TRADE_USD) if config.MAX_TRADE_USD > 0 else cap
+
+
+def _accumulated_buy(group, keys, my_value, context):
+    observations = context['sources']
+    asset = group[0]['asset']
+    expired = [r['source'] for r in observations
+               if time.time() >= r['observed_at'] + config.CASH_DEFERRAL_SEC]
+    if expired:
+        controls.record(expired, asset, 'BUY', 'skipped', 'deferral_expired')
+        mark_seen_batch(expired)
+        return None
+    context['submit_before'] = min(r['observed_at'] for r in observations) + config.CASH_DEFERRAL_SEC
+    cap = _notional_cap(my_value)
+    notional = min(cap, sum(r['initial_budget'] for r in observations))
+    if cap < config.MIN_NOTIONAL:
+        _decision(group, 'skipped', 'cap_below_minimum')
+        mark_seen_batch(keys)
+        return None
+    if notional < config.MIN_NOTIONAL:
+        _decision(group, 'deferred', 'accumulating_buy', proportional_budget=notional)
+        return None
+    return notional
+
+
+def _copy_group(group, my_value, target_value, target_positions, cash_available):
+    asset = group[0]['asset']
+    if not TEST_MODE and journal.asset_pending(asset):
+        _decision(group, 'deferred', 'pending_asset_order')
+        return
+    buys = [t for t in group if t['side'].upper() == 'BUY']
+    sells = [t for t in group if t['side'].upper() == 'SELL']
+    if buys and sells:
+        if not config.MIXED_CATCHUP_EXITS:
             _decision(group, 'skipped', 'mixed_catchup')
-            mark_seen_batch(group_hashes)
-            logger.info(
-                "Catch-up: skip asset %s... (target entered then sold; not mirroring late entry)",
-                asset[:16],
-            )
-            continue
+            mark_seen_batch([trade_key(t) for t in group])
+            return
+        controls.offset_mixed_buys([(trade_key(t), float(t['size'])) for t in buys],
+                                   [(trade_key(t), float(t['size'])) for t in sells])
+        _decision(buys, 'skipped', 'mixed_catchup_buy')
+        mark_seen_batch([trade_key(t) for t in buys])
+        group = sells
 
-        # Only BUYs: net them and place one BUY (mark batch only after success or intentional skip)
-        if has_buy:
-            net_notional = sum(
-                float(t.get("size", 0)) * float(t.get("price", 0))
-                for t in group
-                if (t.get("side") or "").upper() == "BUY"
-            )
-            if net_notional < MIN_NET_NOTIONAL:
-                mark_seen_batch(group_hashes)
-                continue
-            last_trade = group[-1]
-            condition_id = last_trade.get("conditionId") or last_trade.get("condition_id")
-            last_price = float(last_trade.get("price", 0.5))
-            my_notional = compute_my_notional(net_notional, my_value, target_value)
-            if my_notional <= 0:
-                logger.info(
-                    "Catch-up skip (size=0): asset=%s... | target_value=$%.2f",
-                    asset[:16],
-                    target_value,
-                )
-                mark_seen_batch(group_hashes)
-                continue
-            ref_for_guard = vwap_price_buy_group(group) or last_price
-            ok, reason = _pre_trade_allows(asset, "BUY", ref_for_guard, group)
-            if not ok:
-                _decision(group, 'deferred' if reason.startswith('defer:') else 'skipped',
-                          'quote_unavailable' if reason.startswith('defer:') else 'price_or_age_guard', detail=reason)
-                logger.info(
-                    "Catch-up skip (%s): BUY net=$%.2f | %s",
-                    reason,
-                    net_notional,
-                    ((last_trade.get("title") or "").strip() or "Unknown")[:50],
-                )
-                if not reason.startswith("defer:"):
-                    mark_seen_batch(group_hashes)
-                continue
-            worst_price = min(MAX_BUY_PRICE, last_price * (1 + SLIPPAGE_FRACTION) + min(0.05, 0.02 * max(get_failure_count(h) for h in group_hashes)))
-            logger.info("Catch-up: net BUY notional=%.2f -> our notional=%.2f (one order)", net_notional, my_notional)
-            if _place_one(
-                asset,
-                condition_id,
-                "BUY",
-                my_notional,
-                worst_price,
-                last_trade.get("title", ""),
-                outcome=_normalize_outcome(last_trade),
-                reference_price=ref_for_guard,
-                source_ids=group_hashes,
-            ):
-                mark_seen_batch(group_hashes)
-            elif MAX_LIVE_ORDER_ATTEMPTS > 0 and note_live_order_failure(
-                group_hashes, MAX_LIVE_ORDER_ATTEMPTS
-            ):
-                if _try_partial_fallback_buy(
-                    asset,
-                    condition_id,
-                    my_notional,
-                    worst_price,
-                    last_trade.get("title", ""),
-                    _normalize_outcome(last_trade),
-                    "Catch-up",
-                    source_ids=group_hashes,
-                    reference_price=ref_for_guard,
-                ):
-                    mark_seen_batch(group_hashes)
-                elif _last_order_deferred:
-                    continue
-                else:
-                    logger.warning(
-                        "Giving up catch-up after %s failed live orders; marking %s tx(es) seen",
-                        MAX_LIVE_ORDER_ATTEMPTS,
-                        len(group_hashes),
-                    )
-                    send_alert(
-                        "catchup_order_give_up",
-                        f"Giving up catch-up after {MAX_LIVE_ORDER_ATTEMPTS} failed live orders; marking {len(group_hashes)} tx(es) seen.",
-                    )
-                    mark_seen_batch(group_hashes)
-            continue
+    side = group[0]['side'].upper()
+    if side == 'BUY' and not cash_available:
+        _decision(group, 'deferred', 'cash_read_unavailable')
+        return
+    if my_value <= 0:
+        _decision(group, 'deferred', 'valuation_unavailable')
+        return
+    keys = [trade_key(t) for t in group]
+    total_shares = sum(float(t['size']) for t in group)
+    notionals = {trade_key(t): float(t['size']) * float(t['price']) for t in group}
+    target_notional = sum(notionals.values())
+    reference = target_notional / total_shares
+    ratio = my_value * config.SIZE_MULTIPLIER / target_value
+    observations = controls.source_context(keys, {k: n * ratio for k, n in notionals.items()})
+    context = {'sources': observations, 'target_notional': target_notional,
+               'account_nav': my_value, 'target_position_value': target_value,
+               'size_multiplier': config.SIZE_MULTIPLIER, 'reference_price': reference}
+    mixed_exit = any(r['remaining_sell'] is not None for r in observations)
+    if mixed_exit:
+        quantities = [r['remaining_sell'] if r['remaining_sell'] is not None else float(t['size'])
+                      for t, r in zip(group, observations)]
+        total_shares = sum(quantities)
+        if total_shares <= SELL_SHARES_EPSILON:
+            _decision(group, 'skipped', 'mixed_catchup_offset')
+            mark_seen_batch(keys)
+            return
+        target_notional = sum(n * float(t['price']) for t, n in zip(group, quantities))
+        reference = target_notional / total_shares
+        context.update(net_target_shares=total_shares, target_notional=target_notional,
+                       reference_price=reference)
+    if side == 'BUY' and config.MIN_NOTIONAL_MODE == 'accumulate':
+        notional = _accumulated_buy(group, keys, my_value, context)
+        if notional is None:
+            return
+    elif side == 'BUY':
+        notional = compute_my_notional(target_notional, my_value, target_value)
+        if len(group) > 1 and target_notional < MIN_NET_NOTIONAL:
+            notional = 0
+    else:
+        notional = compute_my_sell_notional(target_notional, my_value, target_value)
 
-        # Only SELLs: if we hold shares, try to mirror the exit; otherwise skip.
-        if has_sell:
-            net_notional = sum(
-                float(t.get("size", 0)) * float(t.get("price", 0))
-                for t in group
-                if (t.get("side") or "").upper() == "SELL"
-            )
-            last_trade = group[-1]
-            condition_id = last_trade.get("conditionId") or last_trade.get("condition_id")
-            last_price = float(last_trade.get("price", 0.5))
-            total_shares = sum(float(t["size"]) for t in group)
-            ref_for_guard = net_notional / total_shares
-            worst_price = max(0.01, last_price * (1 - SELL_SLIPPAGE_FRACTION))
-            my_notional = compute_my_sell_notional(net_notional, my_value, target_value)
-            if my_notional <= 0:
-                mark_seen_batch(group_hashes)
-                logger.info(
-                    "Catch-up: skip SELL asset %s... (size=0)",
-                    asset[:16],
-                )
-                continue
-            skip_sell, have_shares, need_shares, sell_notional = _skip_sell_insufficient_shares(
-                asset, my_notional, ref_for_guard
-            )
-            if skip_sell:
+    if notional <= 0:
+        _decision(group, 'skipped', 'size_zero')
+        mark_seen_batch(keys)
+        return
+    ok, reason = _pre_trade_allows(asset, side, reference, group)
+    if not ok:
+        defer = reason.startswith('defer:')
+        _decision(group, 'deferred' if defer else 'skipped',
+                  'quote_unavailable' if defer else 'price_or_age_guard', detail=reason)
+        if not defer:
+            mark_seen_batch(keys)
+        return
+
+    if side == 'SELL':
+        limit = max(0.01, reference * (1 - SELL_SLIPPAGE_FRACTION))
+        if not TEST_MODE and (REQUIRE_CLOB_BALANCE_FOR_SELL or len(sells) > 1 or
+                              config.MIXED_CATCHUP_EXITS or config.POSITION_FRACTION_EXITS):
+            held = get_conditional_token_balance_shares(asset)
+            if held is None:
+                _decision(group, 'deferred', 'sell_balance_unavailable')
+                return
+            if held <= SELL_SHARES_EPSILON:
                 _decision(group, 'skipped', 'sell_no_shares')
-                mark_seen_batch(group_hashes)
-                logger.info(
-                    "Catch-up: skip SELL asset %s... (no CLOB position: have %.6f, need ~%.6f)",
-                    asset[:16],
-                    have_shares if have_shares is not None else 0.0,
-                    need_shares,
-                )
-                continue
-            if (
-                have_shares is not None
-                and sell_notional + (SELL_SHARES_EPSILON * ref_for_guard) < my_notional
-            ):
-                logger.info(
-                    "Catch-up: cap SELL to held shares: have %.6f, need ~%.6f -> selling %.6f shares | %s",
-                    have_shares,
-                    need_shares,
-                    sell_notional / ref_for_guard,
-                    ((last_trade.get("title") or "").strip() or "Unknown")[:50],
-                )
-                my_notional = sell_notional
-            sell_shares = my_notional / ref_for_guard
-            if _is_dust_sell(my_notional, ref_for_guard):
+                mark_seen_batch(keys)
+                return
+            if config.POSITION_FRACTION_EXITS and not mixed_exit:
+                post_size = _target_size_after_sale(target_positions, asset, observations)
+                if post_size is not None:
+                    fraction = total_shares / (post_size + total_shares)
+                    notional = min(held * fraction * reference, _notional_cap(my_value))
+                    context.update(target_post_shares=post_size, exit_fraction=fraction)
+            context['held_shares'] = held
+            notional = min(notional, held * reference)
+            if _is_dust_sell(notional, reference):
                 _decision(group, 'skipped', 'sell_dust')
-                mark_seen_batch(group_hashes)
-                logger.info(
-                    "Catch-up: skip SELL dust remainder: $%.4f / %.6f shares | %s",
-                    my_notional,
-                    sell_shares,
-                    ((last_trade.get("title") or "").strip() or "Unknown")[:50],
-                )
-                continue
-            logger.info("Catch-up: net SELL notional=%.2f -> our notional=%.2f (one order)", net_notional, my_notional)
-            if _place_one(
-                asset,
-                condition_id,
-                "SELL",
-                my_notional,
-                worst_price,
-                last_trade.get("title", ""),
-                outcome=_normalize_outcome(last_trade),
-                reference_price=ref_for_guard,
-                source_ids=group_hashes,
-            ):
-                mark_seen_batch(group_hashes)
-            elif MAX_LIVE_ORDER_ATTEMPTS > 0 and note_live_order_failure(
-                group_hashes, MAX_LIVE_ORDER_ATTEMPTS
-            ):
-                logger.warning(
-                    "Giving up catch-up SELL after %s failed live orders; marking %s tx(es) seen",
-                    MAX_LIVE_ORDER_ATTEMPTS,
-                    len(group_hashes),
-                )
-                send_alert(
-                    "catchup_sell_order_give_up",
-                    f"Giving up catch-up SELL after {MAX_LIVE_ORDER_ATTEMPTS} failed live orders; marking {len(group_hashes)} tx(es) seen.",
-                )
-                mark_seen_batch(group_hashes)
+                mark_seen_batch(keys)
+                return
+    else:
+        failures = max(get_failure_count(k) for k in keys)
+        limit = min(MAX_BUY_PRICE, reference * (1 + SLIPPAGE_FRACTION) + min(.05, .02 * failures))
+
+    trade = group[-1]
+    condition = trade.get('conditionId') or trade['condition_id']
+    title = trade.get('title', '')
+    outcome = _normalize_outcome(trade)
+    kwargs = dict(reference_price=reference, source_ids=keys, context=context)
+    if _place_one(asset, condition, side, notional, limit, title, outcome, **kwargs):
+        mark_seen_batch(keys)
+    elif MAX_LIVE_ORDER_ATTEMPTS > 0 and note_live_order_failure(keys, MAX_LIVE_ORDER_ATTEMPTS):
+        if side == 'BUY' and _try_partial_fallback_buy(
+                asset, condition, notional, limit, title, outcome, 'Copy', **kwargs):
+            mark_seen_batch(keys)
+        elif not _last_order_deferred:
+            _decision(group, 'skipped', 'retry_exhausted')
+            mark_seen_batch(keys)
+            send_alert('live_order_give_up', 'Copy retry limit reached. Inspect the order journal.')
+
+
+def _target_size_after_sale(cache, asset, observations):
+    if not cache:
+        try:
+            cache['rows'] = {r['asset']: r for r in get_positions(TARGET_WALLET)}
+        except (DataAPIError, KeyError, ValueError):
+            cache['rows'] = {}
+    position = cache['rows'].get(asset)
+    latest_source_at = max((r['source_at'] or 0 for r in observations), default=0)
+    if not position or not latest_source_at:
+        return None
+    try:
+        size = float(position['size'])
+        last_event = float(position['last_event_at'])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return size if math.isfinite(size) and size >= 0 and last_event == latest_source_at else None
 
 
 def main() -> None:

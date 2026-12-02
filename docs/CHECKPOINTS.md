@@ -25,6 +25,8 @@ For subsequent deployments:
 
 ## Rollback rules
 
+The December copy execution candidate adds a source-observation table to the controls database. Preserve it along with processed IDs, deferrals and order history. Before returning to code that cannot read this table, reconcile any pending or uncertain orders and inspect outstanding source IDs with accumulated budgets, retired BUYs or partially offset SELL quantities. Older code can turn a pending small budget into a $5 purchase or sell the original gross quantity. Resolve those source identities against the exchange and processed state while the bot is stopped. Apply the chosen profile consistently to the bot and health service.
+
 The cash/manual-exit iteration also requires preserving `state/controls.sqlite3`. It contains asset pauses, source deferral deadlines and sale attribution identities. The prior `dfc8cf0` code does not enforce those controls. Review active pauses and settings before switching to that older software. The current validated `2a65e3e` baseline retains these controls with automatic external-sale pauses disabled at operator request.
 
 Roll back **code and dependencies**, preserving the latest live processed-trade state and order journal. Never blindly restore an old state snapshot after live trading: replayed source trades could create duplicate purchases. Do not start old code that cannot interpret the current state/journal while an order is pending or uncertain.

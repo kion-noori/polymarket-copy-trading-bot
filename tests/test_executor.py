@@ -12,6 +12,11 @@ def client(monkeypatch):
             self.response = {"orderID": "order", "status": "matched", "tradeIDs": ["fill"]}
             self.error = None
         def create_market_order(self, args, options=None):
+            from decimal import Decimal
+            # Exact ratio in the mock. The integration test below uses the actual signer.
+            price = Decimal(str(args.price))
+            cash, shares = price.as_integer_ratio()
+            args.makerAmount, args.takerAmount = (cash, shares) if args.side == executor.BUY else (shares, cash)
             return args
         def post_order(self, args, kind):
             self.posts.append((args, kind))
@@ -20,6 +25,8 @@ def client(monkeypatch):
             return self.response
         def get_midpoint(self, token):
             return {"mid": "0.5"}
+        def get_order_book(self, token):
+            return {"bids": [{"price":"0.49","size":"10"}], "asks":[{"price":"0.51","size":"10"}]}
         def get_price(self, token, side):
             return {"price": "0.49" if side == "BUY" else "0.51"}
     fake = Client()
@@ -59,6 +66,7 @@ def test_timeout_is_not_retried(client):
     client.error = TimeoutError()
     result = executor.place_market_order("token", "condition", "BUY", 5, 0.5)
     assert result["status"] == "unknown"
+    assert result["execution_timing"]["response_at"] >= result["execution_timing"]["post_started_at"]
     assert len(client.posts) == 1
 
 
@@ -95,7 +103,8 @@ def test_maker_fill_uses_our_order_amount_not_total_trade(client):
     assert fills[0]["price"] == 0.51
 
 
-def test_pinned_sdk_signs_actual_order_with_explicit_sell_shares(monkeypatch):
+@pytest.mark.parametrize("side,limit,shares", [("SELL", .01, 10), ("BUY", .30, None)])
+def test_pinned_sdk_signs_within_price_bound(monkeypatch, side, limit, shares):
     """Exercise the real SDK builder/signature and serialized side, without HTTP."""
     import base64
     from py_clob_client_v2 import ApiCreds, ClobClient
@@ -116,8 +125,28 @@ def test_pinned_sdk_signs_actual_order_with_explicit_sell_shares(monkeypatch):
     monkeypatch.setattr(sdk, "_get", get)
     monkeypatch.setattr(sdk, "_post", post)
     monkeypatch.setattr(executor, "get_client", lambda: sdk)
-    result = executor.place_market_order("123", "condition", "SELL", 5, 0.01, shares=10)
+    result = executor.place_market_order("123", "condition", side, 5, limit, shares=shares)
     assert result["orderID"] == "order"
-    assert posts[0]["order"]["makerAmount"] == "10000000"
-    assert posts[0]["order"]["takerAmount"] == "100000"
+    assert len(posts) == 1
+    order = posts[0]["order"]
+    if side == "SELL":
+        assert order["makerAmount"] == "10000000"
+        assert order["takerAmount"] == "100000"
+    else:
+        assert int(order["makerAmount"]) == 5000000
+        assert 100 * int(order["makerAmount"]) <= 30 * int(order["takerAmount"])
+        assert result["execution_timing"]["tick_price"] == .29
     assert posts[0]["orderType"] == "FAK"
+
+
+def test_deadline_crossed_during_signing_never_posts(client):
+    with pytest.raises(executor.SourceDeadlinePassed):
+        executor.place_market_order('token', 'condition', 'BUY', 5, .5, submit_before=1)
+    assert not client.posts
+
+
+def test_unsafe_signed_ratio_is_never_posted(client):
+    client.create_market_order = lambda *args, **kw: SimpleNamespace(makerAmount='500', takerAmount='800')
+    with pytest.raises(ValueError, match='Signed order cannot respect'):
+        executor.place_market_order('token', 'condition', 'BUY', 5, .5)
+    assert not client.posts
