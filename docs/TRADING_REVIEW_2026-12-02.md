@@ -46,6 +46,21 @@ These API metrics have their own definitions and should not be forced to add tog
 
 The target has 9,701 public transaction/asset/side groups in the window, versus 1,777 in a taker-only read. The old taker-only route would expose about 18.3% of those groups. This is feed visibility, not an 18.3% copying success rate. Current attribution links 2,125 target source groups to filled orders because one order may combine several source trades. Skipped sources cannot be treated as profitable missed opportunities without a separate counterfactual analysis.
 
+## Matched historical win rates
+
+The October 22–December 2 activity review identified 190 distinct outcome tokens with a journal-confirmed copied BUY. Public closed-position records were present on both wallets for 83 of these tokens at the December 2 follow-up. Requiring both wallets’ first entry and last position event to fall inside the original review window, a zero remaining balance, and a reported realized P&L leaves **31 matched tokens**. Count each token once. A win means positive API-reported realized P&L, and flat outcomes remain in the denominator. The wallet address filter excludes linked wallets. [Polymarket positions API](https://data-api.polymarket.com/v2/openapi.json)
+
+| Outcome on the matched token | Count |
+|---|---:|
+| Both wallets profitable | 22 |
+| Target profitable, operator lost | 2 |
+| Operator profitable, target lost | 6 |
+| Both wallets lost | 1 |
+
+The target won 24/31 (77.4%) and the operator won 28/31 (90.3%). These are old-release, wallet-level results on selected closed positions. Different position sizes change the dollars won or lost. Excluding skipped entries, still-held tokens, pre-window holdings and unredeemed outcomes can materially change the win rate. Several outcomes can belong to one event. This sample cannot establish the new release’s effect or either wallet’s overall win rate.
+
+Run `python scripts/review_matched_win_rate.py PATH_TO_PERFORMANCE_REVIEW_JSON` for a new public-market snapshot. Use `--closed-snapshot PATH` to reproduce an earlier sample with its private saved rows. Subsequent position activity can change what qualifies as closed. Use a review window starting at the release activation time for the post-release comparison. Report matched counts and signs, net dollars, target-entry coverage and still-open/skipped outcomes alongside any percentage.
+
 ## Minimum BUY sizing creates a structural mismatch
 
 **Priority 1 — sizing policy.** Of 567 filled BUY orders, 497 (87.7%) requested exactly $5. The rule applies the minimum to each newly observed source group, while SELLs use proportional notional without that floor. Distinct tiny target BUYs can therefore accumulate a large operator holding, and proportional target SELLs need not unwind that accumulated excess.

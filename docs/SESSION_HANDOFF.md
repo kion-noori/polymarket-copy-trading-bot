@@ -4,9 +4,11 @@ This is the starting point for a future conversation. It summarizes recorded wor
 
 ## Active release and follow-up
 
-Release `60a88cb` activated with operator approval at 6:20:54 PM Eastern on December 2. The dedicated interpreter, source/price limits, cash policy and fresh BUY re-entry preference were verified. Both bot and health service load [the live profile](../deploy/copy-fidelity.env). The first new poll succeeded, health was clean and the timer active at 6:21 PM. The 6:23 PM check found no new target sources or orders since activation. All 118 tests passed locally and on the VPS. The [deployment notes](DEPLOYMENT_NOTES.md) record the consistent state backup, server release and recovery bundle.
+Release `60a88cb` activated with operator approval at 6:20:54 PM Eastern on December 2. The dedicated interpreter, source/price limits, cash policy and fresh BUY re-entry preference were verified. Both bot and health service load [the live profile](../deploy/copy-fidelity.env). The first new poll succeeded, health was clean and the timer active at 6:21 PM. At 6:26:45 PM Eastern the bot and health timer were active, with zero new target sources or orders since activation. All 118 tests passed locally and on the VPS. The [deployment notes](DEPLOYMENT_NOTES.md) record the consistent state backup, server release and recovery bundle.
 
 Next review the first natural BUY and SELL and then a representative window of fills and skips. Inspect frozen source budgets, exact signed prices, source-to-feed and feed-to-submission delays, unfilled protected exits, cash and position weights. External alert delivery still needs a private destination. The historical replay of previously filled BUY groups produced 156 eligible requests totaling $1,130.70 at the approved $2 threshold, versus 567 historical requests totaling $3,340.27. That comparison measures requested budgets only.
+
+The follow-up [matched win-rate comparison](TRADING_REVIEW_2026-12-02.md#matched-historical-win-rates) found 28/31 profitable operator positions and 24/31 profitable target positions under the previous release on the same selected closed tokens. The read-only reporting script is a GitHub update and requires no trading service restart.
 
 ## Pre-deployment review
 
@@ -58,7 +60,7 @@ The release symlinks `.env`, `state/` and `logs/` to `/root/polymarket-copy-trad
 ## Recovery and private records
 
 - Current recovery bundle: `/root/polymarket-deploy/checkpoints/copy-fidelity-validated-60a88cb`.
-- Consistent private backup before the policy change: `/root/polymarket-deploy/checkpoints/before-reentry-policy-20261023T044528Z`.
+- Consistent private backup before the December activation: `/root/polymarket-deploy/checkpoints/before-copy-fidelity-20261202T232053Z`.
 - Deployment manifest: `/root/polymarket-deploy/deployment.json`.
 - Health snapshot: `/root/polymarket-copy-trading-bot/logs/health_latest.json`.
 - Preserve the latest `state/seen_trades.json`, `state/orders.sqlite3` and `state/controls.sqlite3`. Restoring an old state snapshot after live trading can replay purchases.
