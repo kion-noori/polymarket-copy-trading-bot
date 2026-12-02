@@ -1,5 +1,11 @@
 # Checkpoints and deployment recovery
 
+## December live release and recovery
+
+At 6:22 PM Eastern on December 2, the server manifest identified `60a88cb` as active. Its verified private release/configuration bundle is `/root/polymarket-deploy/checkpoints/copy-fidelity-validated-60a88cb`. The consistent pre-switch checkpoint is `/root/polymarket-deploy/checkpoints/before-copy-fidelity-20261202T232053Z`. The previous native release `2a65e3e` remains available. See the offset/accumulation compatibility checks under **Rollback rules**.
+
+For this version, both systemd services have `90-release.conf` drop-ins and read the same release profile. Before any rollback, stop trading and health checks, reconcile outstanding intents and sources, and preserve the latest state. The pre-switch checkpoint contains the exact previous bot override and health service configuration. Switching to the October release requires restoring its bot override **and** removing the December health drop-in from the active systemd configuration. Verify both working directories, current process settings, a fresh poll and health after the switch. The private backup is for diagnosis and recovery of software/configuration.
+
 ## Saved source checkpoints
 
 Use `scripts/checkpoint.py` to save a committed revision as a source archive plus a SHA-256 manifest. Snapshot names cannot be reused, and verification detects archive modification. Credentials, runtime state, logs and virtual environments are excluded. Local archives live in gitignored `checkpoints/`; committed code remains recoverable through Git.
@@ -12,7 +18,7 @@ A source checkpoint is **not** a record of the server's running version. The ser
 
 ## Deployment procedure
 
-The operator authorized agent-managed VPS deployment, key-based SSH works, and release `2a65e3e` is live. The consistent private pre-activation backup is `/root/polymarket-deploy/checkpoints/before-controls-20261023T023827Z`. Current and previous Python environments are retained. The earlier pre-migration backup remains available separately.
+The operator authorized agent-managed VPS deployment, key-based SSH works, and release `2a65e3e` was the October deployment. The consistent private pre-activation backup is `/root/polymarket-deploy/checkpoints/before-controls-20261023T023827Z`. Current and previous Python environments are retained. The earlier pre-migration backup remains available separately.
 
 For subsequent deployments:
 
@@ -45,7 +51,7 @@ python3 scripts/checkpoint.py list
 
 The operator does not need to edit application code or run these routinely; they document how checkpoints are generated and verified.
 
-## Current recovery baseline
+## October recovery baseline
 
 Current baseline: `/root/polymarket-deploy/checkpoints/api-v2-controls-validated-2a65e3e-no-external-pauses`. This retains the verified source archive, systemd configuration and updated validation manifest for the live `2a65e3e` environment, with `MANUAL_EXIT_PROTECTION=0`. Source/runtime identity is recorded separately: this was a configuration change using an existing supported flag, while local defaults and documentation were aligned with it. The original source passed 105 local/VPS tests; the updated local suite passes 106. Fresh successful polling, clean health and the active timer were verified after the policy change. Three natural BUYs have reached filled status since the controls release activated.
 

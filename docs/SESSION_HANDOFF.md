@@ -2,7 +2,13 @@
 
 This is the starting point for a future conversation. It summarizes recorded work, rather than asserting that the server is still in the same state. Inspect Git and read current VPS status before making operational changes. Times below use America/New_York unless marked UTC.
 
-## Latest review and next decisions
+## Active release and follow-up
+
+Release `60a88cb` activated with operator approval at 6:20:54 PM Eastern on December 2. The dedicated interpreter, source/price limits, cash policy and fresh BUY re-entry preference were verified. Both bot and health service load [the live profile](../deploy/copy-fidelity.env). The first new poll succeeded, health was clean and the timer active at 6:21 PM. The 6:23 PM check found no new target sources or orders since activation. All 118 tests passed locally and on the VPS. The [deployment notes](DEPLOYMENT_NOTES.md) record the consistent state backup, server release and recovery bundle.
+
+Next review the first natural BUY and SELL and then a representative window of fills and skips. Inspect frozen source budgets, exact signed prices, source-to-feed and feed-to-submission delays, unfilled protected exits, cash and position weights. External alert delivery still needs a private destination. The historical replay of previously filled BUY groups produced 156 eligible requests totaling $1,130.70 at the approved $2 threshold, versus 567 historical requests totaling $3,340.27. That comparison measures requested budgets only.
+
+## Pre-deployment review
 
 A read-only [history and improvement review](TRADING_REVIEW_2026-12-02.md) was completed December 2, with VPS observations around 5:35–5:43 PM Eastern. All ten retained application logs were scanned (2,451,092 unique structured events, April–December), alongside current journal/controls snapshots, service settings and a 41-day public account report. No live policy, code, service or state was changed.
 
@@ -12,7 +18,7 @@ Main findings: 497 of 567 BUYs requested exactly $5; 1,875 BUY deferrals expired
 
 Common October 22–December 2 public PnL snapshots show account economic PnL down $372.82 versus target up $58,348.87. These are dollar metric changes, not comparable ROI or exact bot-only attribution. The full review documents manual/legacy activity, grouped sources, fees, sizing estimates and scope limits. All 106 repository tests and dependency consistency passed in `/tmp/polymarket-audit-py313-20261202`; three offline probes confirmed the code-path findings. Private raw data/calculations remain gitignored under `logs/review_2026-12-02/`.
 
-Next: prepare consistent executable-price bounds, complete timing/sizing telemetry and grouped-SELL guard handling. Evaluate minimum-size accumulation/skip policies, copied-position exits and aggregate exposure limits in read-only replay. Obtain approval for concrete trading-policy changes before live activation. No fix deployment or policy activation is authorized by this review alone. Retain the existing manual-sale re-entry preference and recovery/state-preservation rules.
+The subsequent deployment addressed signed prices, grouping, timing, small-entry sizing and exits. Aggregate exposure limits remain a separate policy decision.
 
 ## Operator preferences and decisions
 
@@ -51,19 +57,19 @@ The release symlinks `.env`, `state/` and `logs/` to `/root/polymarket-copy-trad
 
 ## Recovery and private records
 
-- Current recovery bundle: `/root/polymarket-deploy/checkpoints/api-v2-controls-validated-2a65e3e-no-external-pauses`.
+- Current recovery bundle: `/root/polymarket-deploy/checkpoints/copy-fidelity-validated-60a88cb`.
 - Consistent private backup before the policy change: `/root/polymarket-deploy/checkpoints/before-reentry-policy-20261023T044528Z`.
 - Deployment manifest: `/root/polymarket-deploy/deployment.json`.
 - Health snapshot: `/root/polymarket-copy-trading-bot/logs/health_latest.json`.
 - Preserve the latest `state/seen_trades.json`, `state/orders.sqlite3` and `state/controls.sqlite3`. Restoring an old state snapshot after live trading can replay purchases.
 
-The earlier recovery bundle without `-no-external-pauses` would re-enable the previous automatic-pause policy. Use the current [recovery procedure](CHECKPOINTS.md). Raw reports, credentials and state stay private and out of Git.
+The October recovery bundle without `-no-external-pauses` would re-enable the previous automatic-pause policy. Use the current [recovery procedure](CHECKPOINTS.md). Raw reports, credentials and state stay private and out of Git.
 
 ## Resume procedure and next work
 
 1. Read `git status --short` and recent commits. Read [project status](PROJECT_STATUS.md), [deployment notes](DEPLOYMENT_NOTES.md) and [ops commands](OPS_NOTES.md) for the relevant task.
 2. For server work, inspect current service working directory/interpreter, effective nonsecret settings, recent logs, health snapshot and pending/unknown orders without restarting first. Do not treat this document's snapshots as live readings.
-3. For code changes, use a compatible local environment. The Mac's existing `.venv` has an incompatible CPU build; the December review used `/tmp/polymarket-audit-py313-20261202/bin/python` with 106 passing tests. The old `/tmp/polymarket-review-venv/bin/python` no longer had the execution SDK. If needed, create a Python 3.13 environment from `requirements-dev.txt`.
+3. For code changes, use a compatible local environment. The Mac's existing `.venv` has an incompatible CPU build; the December review used `/tmp/polymarket-audit-py313-20261202/bin/python` with 106 passing tests. The same interpreter passed all 118 deployment tests. The old `/tmp/polymarket-review-venv/bin/python` no longer had the execution SDK. If needed, create a Python 3.13 environment from `requirements-dev.txt`.
 4. The October iteration checklist is complete. The December review now supplies the confirmed-fill and reason-specific evaluation; start with its prioritized findings before proposing the next trading change.
 5. Dedicated Combo execution, target-cash-aware sizing, automatic redemption, bulk cleanup and automatic portfolio top-ups are unresolved capabilities or separate policy choices. This list does not authorize activation.
 

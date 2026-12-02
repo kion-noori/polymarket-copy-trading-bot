@@ -1,6 +1,6 @@
 # Ops Notes
 
-Short operational cheat sheet for the live VPS deployment. New conversations should start with the [session handoff](SESSION_HANDOFF.md). Paths and settings below reflect the October 23 recorded deployment; inspect the actual service before making changes.
+Short operational cheat sheet for the live VPS deployment. New conversations should start with the [session handoff](SESSION_HANDOFF.md). Paths and settings below reflect the December 2 recorded deployment; inspect the actual service before making changes.
 
 ## Connect
 
@@ -33,7 +33,7 @@ journalctl -u polymarket-bot --since "1 hour ago"
 ## Project Paths
 
 ```bash
-cd /root/polymarket-deploy/releases/2a65e3e
+cd /root/polymarket-deploy/releases/60a88cb
 ```
 
 ## Environment / Readiness Checks
@@ -56,7 +56,7 @@ If changing the systemd override, run `systemctl daemon-reload` before restartin
 
 ## Updates and rollback
 
-The active code is a versioned release in `/root/polymarket-deploy/releases/2a65e3e`, selected by a systemd override. The original Git checkout is retained and is not the running code path. A `git pull` in that old checkout will not update the service.
+The active code is a versioned release in `/root/polymarket-deploy/releases/60a88cb`, selected by a systemd override. The original Git checkout is retained and is not the running code path. A `git pull` in that old checkout will not update the service.
 
 The agent can now stage, validate and deploy future releases over SSH. See [checkpoint notes](CHECKPOINTS.md) before rollback. Preserve current shared state and pending-order history; do not restore an old processed-trades snapshot after live fills.
 
@@ -89,7 +89,7 @@ curl -s https://polymarket.com/api/geoblock
 
 ## October 2026 update
 
-Release `2a65e3e` is deployed and key-based SSH works. See [project status](PROJECT_STATUS.md). Data API v1 is scheduled to retire October 24, 2026.
+Release `60a88cb` is deployed and key-based SSH works. See [project status](PROJECT_STATUS.md). Data API v1 is scheduled to retire October 24, 2026.
 
 Do not copy the laptop `.env` to the server. The laptop was last observed in test mode with a 45-second override. Server credentials/settings must be inspected and retained separately. The new code default is five seconds, but an existing override wins.
 
@@ -104,7 +104,7 @@ ssh root@216.238.91.62
 Then, **on the server**:
 
 ```bash
-cd /root/polymarket-deploy/releases/2a65e3e
+cd /root/polymarket-deploy/releases/60a88cb
 .venv/bin/python scripts/review_performance.py --days 7
 cat logs/performance_review.md
 ```
@@ -139,7 +139,7 @@ This releases the asset block without automatically replaying the original targe
 
 ## Deployment review checklist
 
-Before any restart/update, capture current service status, service interpreter path, deployed source revision, nonsecret config and current holdings. The last recorded service interpreter is `/root/polymarket-deploy/releases/2a65e3e/.venv/bin/python`. Inspect `systemctl show polymarket-bot -p WorkingDirectory -p ExecStart` and `/root/polymarket-deploy/deployment.json`; the original checkout's Git revision does not identify the active release.
+Before any restart/update, capture current service status, service interpreter path, deployed source revision, nonsecret config and current holdings. The last recorded service interpreter is `/root/polymarket-deploy/releases/60a88cb/.venv/bin/python`. Inspect `systemctl show polymarket-bot -p WorkingDirectory -p ExecStart` and `/root/polymarket-deploy/deployment.json`; the original checkout's Git revision does not identify the active release.
 
 Stop the service before backing up state and updating code. Preserve `.env`, the full `state/` directory, and logs. Install `requirements.txt` using the exact service interpreter, run the readiness checker, then validate submitted and confirmed fills separately after a controlled restart. Review `RECONCILE_ON_START` before restarting because it can submit sales immediately.
 
@@ -147,14 +147,14 @@ Keep backups on the server; never commit credentials. Running two copies against
 
 ## Effective settings after deployment
 
-The systemd override sets `POLL_INTERVAL_SEC=5`, `COPY_ORDER_TYPE=FAK`, `RECONCILE_ON_START=0`, `CASH_RESERVE_FRACTION=0`, `CASH_RESERVE_USD=0`, `CASH_DEFERRAL_SEC=300` and `MANUAL_EXIT_PROTECTION=0`. These take precedence over the shared original `.env`. The shared `.env` also sets manual-exit protection to zero for CLI/health consistency. The original credentials, 10% sizing cap and $5 desired minimum remain unchanged. Bulk reconciliation stays off after a read-only holdings/book review; activation remains a separate policy decision. Ordinary new target SELLs are still copied.
+The systemd override sets `POLL_INTERVAL_SEC=5`, `COPY_ORDER_TYPE=FAK`, `RECONCILE_ON_START=0`, `CASH_RESERVE_FRACTION=0`, `CASH_RESERVE_USD=0`, `CASH_DEFERRAL_SEC=300` and `MANUAL_EXIT_PROTECTION=0`. These take precedence over the shared original `.env`. The shared `.env` also sets manual-exit protection to zero for CLI/health consistency. Both units also load the versioned `deploy/copy-fidelity.env`, including the $2 threshold and 8% limits. Direct CLI invocations need the same systemd overrides and profile to reflect live settings. The per-order cap is 10% of NAV. Bulk reconciliation stays off after a read-only holdings/book review; activation remains a separate policy decision. Ordinary new target SELLs are still copied.
 
 Server-only deployment records and consistent backup:
 
 ```text
 /root/polymarket-deploy/deployment.json
-/root/polymarket-deploy/checkpoints/before-reentry-policy-20261023T044528Z
-/root/polymarket-deploy/checkpoints/api-v2-controls-validated-2a65e3e-no-external-pauses
+/root/polymarket-deploy/checkpoints/before-copy-fidelity-20261202T232053Z
+/root/polymarket-deploy/checkpoints/copy-fidelity-validated-60a88cb
 ```
 
 The private backup contains credentials: keep it on the server and out of Git. The recovery bundle retains source/configuration; it must not overwrite current processed IDs, order history or controls state. Both old and new virtual environments are retained. Earlier deployment checkpoints remain documented in [CHECKPOINTS.md](CHECKPOINTS.md).

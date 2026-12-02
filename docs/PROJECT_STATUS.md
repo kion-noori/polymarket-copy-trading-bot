@@ -1,6 +1,10 @@
 # Project status — December 2, 2026
 
-## Latest operational and trading review
+## Active release
+
+The operator-approved copy execution update `60a88cb` went live December 2 at 6:20:54 PM Eastern. Small proportional entries accumulate per asset for five minutes with a $2 threshold. Signed prices and verified holdings bound eligible orders. Position-based exits require a timestamp-matched target position and otherwise use proportional notional. The release preserves the 10% per-order cap and fresh BUY eligibility after manual sales. It records timing from feed receipt through execution and confirmation. The local and VPS environments passed 118 tests, authenticated readiness passed and a new live poll and clean health check were verified. See the [deployment record](DEPLOYMENT_NOTES.md) and [profile](../deploy/copy-fidelity.env).
+
+## December pre-deployment operational and trading review
 
 The read-only [December review](TRADING_REVIEW_2026-12-02.md) rechecked the VPS around 5:35–5:43 PM Eastern. Service source remains `2a65e3e`, active with zero recorded process restarts since October 23, fresh clean health and an active timer. The journal snapshot has 1,197 filled orders and no pending/uncertain intents. No deployment or live policy change was performed.
 
@@ -93,4 +97,4 @@ Cash availability is an alternative explanation for missed BUYs. Fully deployed 
 - The new process is active with no observed restarts or poll-cycle errors. Fresh target activity subsequently produced a confirmed SELL and a confirmed BUY. The BUY succeeded on a later poll after an initial liquidity rejection. No extra test trade was forced.
 - Preserve the original shared `.env`, current processed state and current SQLite order journal. Do not use an old JSON state backup to replay live orders.
 
-The API v2 migration's validated checkpoint was `/root/polymarket-deploy/checkpoints/api-v2-validated-dfc8cf0`, with confirmed BUY and SELL executions. It remains retained with its native environment, but predates the cash/manual controls. The current recovery baseline is the `2a65e3e-no-external-pauses` bundle described above and in [CHECKPOINTS.md](CHECKPOINTS.md).
+The API v2 migration's validated checkpoint was `/root/polymarket-deploy/checkpoints/api-v2-validated-dfc8cf0`, with confirmed BUY and SELL executions. It remains retained with its native environment, but predates the cash/manual controls. The October recovery baseline remains available. See the [current recovery procedure](CHECKPOINTS.md).
